@@ -116,6 +116,21 @@ fn has_avx() -> bool {
     }
 }
 
+/// Zeroes the upper halves of the vector registers, as the SHA instructions
+/// need before they run.
+///
+/// Those have only legacy SSE encodings. On some Intel CPUs, each switch
+/// between those and AVX ones costs hundreds of cycles while an upper half is
+/// in use, and the rounds switch at almost every instruction. The compiler
+/// cleans up only around calls. In a build with AVX2 and SHA-NI enabled
+/// throughout, such as `-C target-cpu=native`, the AVX2 filter is inlined into
+/// the same loop with no call between, and hashing took over 100 times as long.
+#[inline]
+#[target_feature(enable = "avx")]
+fn clean_uppers() {
+    _mm256_zeroupper();
+}
+
 /// Proof that this CPU has what this module needs, and whether it has AVX
 /// too. Only [`ShaNi::detect`] makes one, so holding one makes the
 /// compression safe to call.
@@ -143,7 +158,10 @@ impl ShaNi {
     ) {
         if self.avx {
             // SAFETY: `detect` found SHA-NI and AVX.
-            unsafe { compress_spill_avx(state, block, w, at_60, at_64) };
+            unsafe {
+                clean_uppers();
+                compress_spill_avx(state, block, w, at_60, at_64);
+            }
         } else {
             // SAFETY: `detect` found SHA-NI.
             unsafe { compress_spill(state, block, w, at_60, at_64) };
@@ -160,6 +178,10 @@ impl ShaNi {
         state: &[u32; 5],
         chaining_out: &[u32; 5],
     ) -> bool {
+        if self.avx {
+            // SAFETY: `detect` found AVX.
+            unsafe { clean_uppers() };
+        }
         // SAFETY: `detect` found SHA-NI.
         unsafe { recompress(step, m1, dm, state, chaining_out) }
     }

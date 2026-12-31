@@ -6,6 +6,9 @@
 //! of the suite against the same constants, because a difference between the
 //! paths appears directly.
 
+use std::hint::black_box;
+use std::time::{Duration, Instant};
+
 use sha1dc::{Collision, Digest, Hasher};
 
 fn scalar() -> Hasher {
@@ -104,6 +107,46 @@ fn backends_agree_with_detection_options() {
             plain(false).unwrap_err(),
             plain(true).unwrap_err(),
             "plain, ubc={use_ubc}"
+        );
+    }
+}
+
+/// The CPU's instructions must not be far slower than the scalar code.
+///
+/// Built with `-C target-cpu=native`, they once were, by over 100 times
+/// on some Intel CPUs, with every digest still right: AVX2 code inlined next to
+/// them left the upper halves of the vector registers in use. The bound is wide
+/// because only a fault of that size matters here, not a noisy machine. A CPU
+/// without that penalty passes either way.
+///
+/// Ignored by default, as it means nothing without optimisation:
+/// `RUSTFLAGS='-C target-cpu=native' cargo test --release -- --ignored`.
+#[test]
+#[ignore = "needs an optimised build"]
+fn hardware_is_not_far_slower_than_scalar() {
+    /// The best of 20 runs, each of enough messages for the clock to resolve.
+    fn fastest(data: &[u8], hasher: fn() -> Hasher) -> Duration {
+        (0..20)
+            .map(|_| {
+                let start = Instant::now();
+                for _ in 0..(1 << 16) / data.len() {
+                    let mut h = hasher();
+                    h.update(black_box(data));
+                    let _ = black_box(h.finalize());
+                }
+                start.elapsed()
+            })
+            .min()
+            .unwrap()
+    }
+
+    // One block, a few and many, which take different paths into the loop.
+    for len in [40, 200, 1 << 16] {
+        let data: Vec<u8> = (0..len).map(|i| (i * 31 % 251) as u8).collect();
+        let (auto, soft) = (fastest(&data, Hasher::new), fastest(&data, scalar));
+        assert!(
+            auto < soft * 4,
+            "{len}-byte messages took {auto:?} on the default backend and {soft:?} on the scalar one"
         );
     }
 }
